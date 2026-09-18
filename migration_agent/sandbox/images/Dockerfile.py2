@@ -1,0 +1,7 @@
+# Legacy runtime used to validate generated baseline tests against the
+# original Python 2 code before it is migrated.
+FROM python:2.7-slim
+RUN pip install --no-cache-dir "pytest==4.6.11" "mock==3.0.5" && useradd -m -u 1000 runner
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+USER runner
+WORKDIR /workspace
