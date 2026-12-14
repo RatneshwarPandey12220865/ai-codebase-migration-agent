@@ -86,13 +86,21 @@ def index(
     repo: str = typer.Argument(..., help="Local path or git URL"),
     language: Optional[str] = typer.Option(None, help="python | javascript"),
     neo4j: bool = typer.Option(False, "--neo4j", help="Also sync the graph into Neo4j (NEO4J_URI)"),
+    mermaid: bool = typer.Option(False, "--mermaid", help="Print the dependency graph as a Mermaid diagram"),
     verbose: bool = typer.Option(False, "-v"),
 ) -> None:
     """Parse the repo with Tree-Sitter and show its dependency layers."""
     _setup_logging(verbose)
+    if mermaid:  # keep stdout pipeable: `codemigrate index . --mermaid > deps.mmd`
+        logging.getLogger().setLevel(logging.WARNING)
     settings = get_settings()
     path = _resolve_repo(repo)
     idx = RepoIndex.build(path, language)
+    if mermaid:
+        from .preview import to_mermaid
+
+        typer.echo(to_mermaid(idx), nl=False)
+        return
     console.print(idx.summary())
     for i, layer in enumerate(idx.migration_layers(), 1):
         console.print(f"[bold]Layer {i}[/]: {', '.join(layer)}")
@@ -171,6 +179,47 @@ def plan(
         for f in s["files"]:
             tag = r" \[test]" if f in s["tests"] else ""
             console.print(f"   - {f}{tag}")
+
+
+@app.command()
+def preview(
+    repo: str = typer.Argument(..., help="Local path or git URL"),
+    recipe: str = typer.Option("py2to3", "--recipe", "-r", help="py2to3 | cjs2esm"),
+    files: Optional[list[str]] = typer.Option(None, "--file", "-f", help="Only preview these files (repeatable)"),
+    show_diff: bool = typer.Option(True, "--diff/--no-diff", help="Print the unified diff"),
+    patch: Optional[Path] = typer.Option(None, "--patch", help="Also write the diff to this .patch file"),
+) -> None:
+    """Dry run: show what the deterministic codemods change. No LLM, Docker or git needed."""
+    from rich.syntax import Syntax
+
+    from .preview import preview_codemods, to_patch
+
+    if recipe == "custom":
+        raise typer.BadParameter("the custom recipe is LLM-only, so there is nothing to preview")
+    r = get_recipe(recipe)
+    path = _resolve_repo(repo)
+    previews = preview_codemods(RepoIndex.build(path, r.language), r, files)
+
+    if show_diff:
+        for p in previews:
+            if p.changed:
+                console.print(Syntax(p.diff(), "diff", theme="ansi_dark", word_wrap=True))
+
+    table = Table("layer", "file", "+/-", "status", "left for the LLM pass")
+    for p in previews:
+        added, removed = p.line_counts()
+        status = "[red]error[/]" if p.error else ("[green]rewritten[/]" if p.changed else "[dim]unchanged[/]")
+        todo = p.error or "; ".join(p.notes) or "-"
+        table.add_row(str(p.layer), p.path, f"+{added}/-{removed}", status, todo)
+    console.print(table)
+
+    changed = sum(p.changed for p in previews)
+    pending = sum(p.needs_llm for p in previews)
+    console.print(f"[bold]{changed}/{len(previews)}[/] files rewritten by codemods; "
+                  f"[bold]{pending}[/] still need the LLM pass. Nothing was written to {path}.")
+    if patch:
+        patch.write_text(to_patch(previews), encoding="utf-8")
+        console.print(f"Patch written to {patch}")
 
 
 @app.command()
