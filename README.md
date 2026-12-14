@@ -88,7 +88,7 @@ flowchart BT
 
 </details>
 
-## 🏗️ How it works
+## 📐 How it works
 
 ```mermaid
 flowchart LR
